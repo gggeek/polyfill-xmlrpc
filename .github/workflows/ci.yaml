@@ -15,6 +15,9 @@ jobs:
             matrix:
                 # @see https://docs.github.com/en/actions/using-github-hosted-runners/about-github-hosted-runners for available os versions
                 include:
+                    - php: '8.6'
+                      operating-system: ubuntu-26.04
+                      code-coverage: none
                     - php: '8.5'
                       operating-system: ubuntu-24.04
                       code-coverage: none
