@@ -79,11 +79,24 @@ else
 
     # @todo use php from shivammathur/php5-ubuntu for php versions 5.4, 5.5 (see the phpxmlrpc repo)
 
-    echo "Using PHP packages from ondrej/php..."
+    echo "Using PHP packages from packages.sury.org..."
 
-    DEBIAN_FRONTEND=noninteractive apt-get install -y language-pack-en-base software-properties-common
-    LC_ALL=en_US.UTF-8 add-apt-repository ppa:ondrej/php
+    #apt-get install -y language-pack-en-base software-properties-common
+    #LC_ALL=en_US.UTF-8 add-apt-repository ppa:ondrej/php
+    apt-get install -y ca-certificates curl
+    curl -sSLo /tmp/debsuryorg-archive-keyring.deb https://packages.sury.org/debsuryorg-archive-keyring.deb
+    dpkg -i /tmp/debsuryorg-archive-keyring.deb
+    rm -f /etc/apt/sources.list.d/php.list
+    . /etc/os-release
+    tee /etc/apt/sources.list.d/php.sources > /dev/null <<EOF
+Types: deb
+URIs: https://packages.sury.org/php/
+Suites: ${VERSION_CODENAME}
+Components: main
+Signed-By: /usr/share/keyrings/debsuryorg-archive-keyring.gpg
+EOF
     apt-get update
+    rm /tmp/debsuryorg-archive-keyring.deb
 
     XMLRPC_PACKAGE=$(apt-cache search "php${PHP_VERSION}-xmlrpc")
     if [ -n "${XMLRPC_PACKAGE}" ]; then
