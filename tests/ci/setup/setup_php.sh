@@ -1,16 +1,20 @@
 #!/bin/sh
 
-# Has to be run as admin
+# Has to be run as root
 
 # @todo make it optional to install xdebug. It is fe. missing in sury's ppa for Xenial
 # @todo make it optional to install fpm
 # @todo make it optional to disable xdebug ?
+# @todo set the list of required php extensions in a variable, allow it to be overridden
+# @todo allow to force usage of shivammatur or ondrej repos regardless of php version in use
 
 set -e
 
 echo "Installing PHP version '${1}'..."
 
 SCRIPT_DIR="$(dirname -- "$(readlink -f "$0")")"
+
+export DEBIAN_FRONTEND=noninteractive
 
 configure_php_ini() {
     # note: these settings are not required for cli config
@@ -21,28 +25,17 @@ configure_php_ini() {
     # @todo make this optional
     if which phpdismod >/dev/null 2>/dev/null; then
         phpdismod xdebug
-    elif [ -f /usr/local/php/$PHP_VERSION/etc/conf.d/20-xdebug.ini ]; then
-        mv /usr/local/php/$PHP_VERSION/etc/conf.d/20-xdebug.ini /usr/local/php/$PHP_VERSION/etc/conf.d/20-xdebug.ini.bak
+    elif [ -f "/usr/local/php/$PHP_VERSION/etc/conf.d/20-xdebug.ini" ]; then
+        mv "/usr/local/php/$PHP_VERSION/etc/conf.d/20-xdebug.ini" "/usr/local/php/$PHP_VERSION/etc/conf.d/20-xdebug.ini.bak"
+    else
+        echo "Could not disable loading of xdebug - xdebug.ini file not found" >&2
     fi
 }
 
-# install php
-PHP_VERSION="$1"
-# `lsb-release` is not necessarily onboard. We parse /etc/os-release instead
-DEBIAN_VERSION=$(cat /etc/os-release | grep 'VERSION_CODENAME=' | sed 's/VERSION_CODENAME=//')
-if [ -z "${DEBIAN_VERSION}" ]; then
-    # Example strings:
-    # VERSION="14.04.6 LTS, Trusty Tahr"
-    # VERSION="8 (jessie)"
-    DEBIAN_VERSION=$(cat /etc/os-release | grep 'VERSION=' | grep 'VERSION=' | sed 's/VERSION=//' | sed 's/"[0-9.]\+ *(\?//' | sed 's/)\?"//' | tr '[:upper:]' '[:lower:]' | sed 's/lts, *//' | sed 's/ \+tahr//')
-fi
-
-# @todo use native packages if requested for a specific version and that is the same as available in the os repos
-
-if [ "${PHP_VERSION}" = default ]; then
+install_native() {
     echo "Using native PHP packages..."
 
-    if [ "${DEBIAN_VERSION}" = jessie -o "${DEBIAN_VERSION}" = precise -o "${DEBIAN_VERSION}" = trusty ]; then
+    if [ "${DEBIAN_VERSION}" = jessie ] || [ "${DEBIAN_VERSION}" = precise ] || [ "${DEBIAN_VERSION}" = trusty ]; then
         PHPSUFFIX=5
     else
         PHPSUFFIX=
@@ -54,7 +47,7 @@ if [ "${PHP_VERSION}" = default ]; then
     fi
 
     # @todo check for mbstring presence in php5 (jessie) packages
-    DEBIAN_FRONTEND=noninteractive apt-get install -y \
+    apt-get install -y \
         php${PHPSUFFIX} \
         php${PHPSUFFIX}-cli \
         php${PHPSUFFIX}-dom \
@@ -69,16 +62,15 @@ if [ "${PHP_VERSION}" = default ]; then
         # @todo build it by hand...
         :
     fi
-else
-    # on GHA runners ubuntu version, php 7.4 and 8.0 seem to be preinstalled. Remove them if found
-    for PHP_CURRENT in $(dpkg -l | grep -E 'php.+-common' | awk '{print $2}'); do
-        if [ "${PHP_CURRENT}" != "php${PHP_VERSION}-common" ]; then
-            apt-get purge -y "${PHP_CURRENT}"
-        fi
-    done
+}
 
-    # @todo use php from shivammathur/php5-ubuntu for php versions 5.4, 5.5 (see the phpxmlrpc repo)
+# @todo use php from shivammathur/php5-ubuntu for php versions 5.4, 5.5 (see the phpxmlrpc repo)
+install_shivammatur() {
+    echo "Installation of PHP via shivammatur repo not supported yet" >&2
+    exit 1
+}
 
+install_ondrej() {
     echo "Using PHP packages from packages.sury.org..."
 
     #apt-get install -y language-pack-en-base software-properties-common
@@ -103,36 +95,67 @@ EOF
         XMLRPC_PACKAGE="php${PHP_VERSION}-xmlrpc"
     fi
 
-        PHP_PACKAGES="php${PHP_VERSION} \
+    PHP_PACKAGES="php${PHP_VERSION} \
         php${PHP_VERSION}-cli \
         php${PHP_VERSION}-dom \
         php${PHP_VERSION}-curl \
         php${PHP_VERSION}-fpm \
         php${PHP_VERSION}-mbstring \
         $XMLRPC_PACKAGE"
-        # @todo remove this IF once xdebug is compatible and available
-        if [ "${PHP_VERSION}" != 8.4 ]; then
-            PHP_PACKAGES="${PHP_PACKAGES} php${PHP_VERSION}-xdebug"
-        fi
-        DEBIAN_FRONTEND=noninteractive apt-get install -y ${PHP_PACKAGES}
+    # @todo remove this IF once xdebug is compatible and available
+    if [ "${PHP_VERSION}" != 8.4 ]; then
+        PHP_PACKAGES="${PHP_PACKAGES} php${PHP_VERSION}-xdebug"
+    fi
+    apt-get install -y ${PHP_PACKAGES}
 
     update-alternatives --set php /usr/bin/php${PHP_VERSION}
+}
 
-    if [ -z "${XMLRPC_PACKAGE}" ]; then
-        # Build and enable the xmlrpc extension by hand
-        ## 1. Install dev tools
-        DEBIAN_FRONTEND=noninteractive apt-get install -y php${PHP_VERSION}-dev libexpat1-dev libxml2-dev git
-        # 2. optional - install packages libxmlrpc-epi0 and libxmlrpc-epi-dev (they are not older than upstream version from sourceforge anyway)
-        # DEBIAN_FRONTEND=noninteractive apt-get install -y libxmlrpc-epi0 libxmlrpc-epi-dev
-        # 3. build extension from PECL (it is not older than upsteram version on sourceforge anyway)
-        # pecl install xmlrpc-devel <= KO
-        git clone https://git.php.net/repository/pecl/networking/xmlrpc.git
-        export CPPFLAGS=-I/usr/include/libxml2/
-        cd xmlrpc && phpize && ./configure --with-expat && make && make install
-        echo "extension=xmlrpc.so" > /etc/php/${PHP_VERSION}/mods-available/xmlrpc.ini
-        ln -s /etc/php/${PHP_VERSION}/mods-available/xmlrpc.ini /etc/php/${PHP_VERSION}/cli/conf.d/20-xmlrpc.ini
-        ln -s /etc/php/${PHP_VERSION}/mods-available/xmlrpc.ini /etc/php/${PHP_VERSION}/fpm/conf.d/20-xmlrpc.ini
+# install php
+PHP_VERSION="$1"
+# `lsb-release` is not necessarily onboard. We parse /etc/os-release instead
+DEBIAN_VERSION=$(grep 'VERSION_CODENAME=' /etc/os-release | sed 's/VERSION_CODENAME=//')
+if [ -z "${DEBIAN_VERSION}" ]; then
+    # Example strings:
+    # VERSION="14.04.6 LTS, Trusty Tahr"
+    # VERSION="8 (jessie)"
+    DEBIAN_VERSION=$(cat /etc/os-release | grep 'VERSION=' | grep 'VERSION=' | sed 's/VERSION=//' | sed 's/"[0-9.]\+ *(\?//' | sed 's/)\?"//' | tr '[:upper:]' '[:lower:]' | sed 's/lts, *//' | sed 's/ \+tahr//')
+fi
+
+# @todo use native packages if requested for a specific version and that is the same as available in the os repos
+
+if [ "${PHP_VERSION}" = default ]; then
+    install_native
+else
+    # on GHA runners ubuntu version, php 7.4 and 8.0 seem to be preinstalled. Remove them if found
+    for PHP_CURRENT in $(dpkg -l | grep -E 'php.+-common' | awk '{print $2}'); do
+        if [ "${PHP_CURRENT}" != "php${PHP_VERSION}-common" ]; then
+            apt-get purge -y "${PHP_CURRENT}"
+        fi
+    done
+
+    # @todo move to using ondrej packages for php 8.5 when they become available
+    if [ "${PHP_VERSION}" = 5.3 ] || [ "${PHP_VERSION}" = 5.4 ] || [ "${PHP_VERSION}" = 5.5 ] || \
+        [ "${DEBIAN_VERSION}" = focal ] || [ "${DEBIAN_VERSION}" = bionic ] || [ "${DEBIAN_VERSION}" = xenial ] || [ "${DEBIAN_VERSION}" = trusty ]; then
+        install_shivammatur
+    else
+        install_ondrej
     fi
+fi
+
+if [ -z "${XMLRPC_PACKAGE}" ]; then
+    # Build and enable the xmlrpc extension by hand
+    apt-get install -y php${PHP_VERSION}-dev libexpat1-dev libxml2-dev git
+    # 2. optional - install packages libxmlrpc-epi0 and libxmlrpc-epi-dev (they are not older than upstream version from sourceforge anyway)
+    # apt-get install -y libxmlrpc-epi0 libxmlrpc-epi-dev
+    # 3. build extension from PECL (it is not older than upsteram version on sourceforge anyway)
+    # pecl install xmlrpc-devel <= KO
+    git clone https://git.php.net/repository/pecl/networking/xmlrpc.git
+    export CPPFLAGS=-I/usr/include/libxml2/
+    cd xmlrpc && phpize && ./configure --with-expat && make && make install
+    echo "extension=xmlrpc.so" > /etc/php/${PHP_VERSION}/mods-available/xmlrpc.ini
+    ln -s /etc/php/${PHP_VERSION}/mods-available/xmlrpc.ini /etc/php/${PHP_VERSION}/cli/conf.d/20-xmlrpc.ini
+    ln -s /etc/php/${PHP_VERSION}/mods-available/xmlrpc.ini /etc/php/${PHP_VERSION}/fpm/conf.d/20-xmlrpc.ini
 fi
 
 PHPVER=$(php -r 'echo implode(".",array_slice(explode(".",PHP_VERSION),0,2));' 2>/dev/null)
